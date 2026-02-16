@@ -1,0 +1,391 @@
+<!DOCTYPE html>
+<html lang="it">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+    <title>Neon Drift: Procedural Track</title>
+    <style>
+        :root {
+            --neon-blue: #00f3ff;
+            --neon-pink: #ff00f7;
+            --neon-green: #00ff88;
+            --neon-red: #ff3131;
+        }
+        body {
+            margin: 0; padding: 0; overflow: hidden;
+            background: #050507; font-family: 'Segoe UI', sans-serif;
+            touch-action: none; user-select: none; color: white;
+        }
+
+        #game-container {
+            position: relative; width: 100vw; height: 100vh;
+            background: #050507; overflow: hidden;
+        }
+
+        #world {
+            position: absolute;
+            top: 0; left: 0;
+            transform-origin: 0 0;
+        }
+
+        #track-canvas {
+            position: absolute; top: 0; left: 0;
+            z-index: 1;
+        }
+
+        #player {
+            position: absolute; width: 15px; height: 30px;
+            background: var(--neon-blue); border-radius: 2px;
+            box-shadow: 0 0 15px var(--neon-blue); z-index: 10;
+            transform-origin: center;
+        }
+
+        .trail {
+            position: absolute; width: 4px; height: 4px;
+            background: rgba(255, 255, 255, 0.4); border-radius: 50%;
+            pointer-events: none; z-index: 5;
+        }
+
+        #hud {
+            position: absolute; top: 15px; width: 100%;
+            display: flex; justify-content: space-around; align-items: center;
+            z-index: 100; pointer-events: none;
+        }
+        .stats {
+            background: rgba(0,0,0,0.8); padding: 8px 15px;
+            border-radius: 10px; border: 1px solid var(--neon-blue);
+            font-weight: bold; font-size: 1rem; pointer-events: auto;
+        }
+
+        #joy-container {
+            position: absolute; bottom: 50px; left: 50%; transform: translateX(-50%);
+            width: 140px; height: 140px;
+            background: rgba(255, 255, 255, 0.05);
+            border: 2px solid rgba(255, 255, 255, 0.1);
+            border-radius: 50%; z-index: 200;
+        }
+        #joy-stick {
+            position: absolute; width: 60px; height: 60px;
+            background: var(--neon-blue); border-radius: 50%;
+            top: 40px; left: 40px; box-shadow: 0 0 20px var(--neon-blue);
+            opacity: 0.6;
+        }
+
+        #game-over {
+            position: absolute; top: 0; left: 0; width: 100%; height: 100%;
+            background: rgba(0,0,0,0.9); display: none;
+            flex-direction: column; justify-content: center; align-items: center;
+            z-index: 1000;
+        }
+        button {
+            background: var(--neon-green); border: none; padding: 15px 30px;
+            color: black; font-weight: bold; border-radius: 30px; cursor: pointer;
+            font-size: 1.2rem; margin-top: 10px;
+        }
+
+        @media (min-width: 768px) {
+            #joy-container { display: none; }
+        }
+    </style>
+</head>
+<body>
+
+<div id="game-container">
+    <div id="world">
+        <canvas id="track-canvas"></canvas>
+        <div id="player"></div>
+    </div>
+    
+    <div id="hud">
+        <div class="stats">GIRI: <span id="laps">0</span></div>
+        <div class="stats">VEL: <span id="speed-display">0</span> km/h</div>
+        <button class="stats" style="cursor:pointer" onclick="generateNewTrack()">NUOVO TRACCIATO</button>
+    </div>
+
+    <div id="joy-container">
+        <div id="joy-stick"></div>
+    </div>
+
+    <div id="game-over">
+        <h1 style="color:var(--neon-green)">OBIETTIVO COMPLETATO!</h1>
+        <button onclick="resetGame()">GIOCA ANCORA</button>
+    </div>
+</div>
+
+<script>
+    const world = document.getElementById('world');
+    const container = document.getElementById('game-container');
+    const canvas = document.getElementById('track-canvas');
+    const ctx = canvas.getContext('2d');
+    const player = document.getElementById('player');
+    const speedDisplay = document.getElementById('speed-display');
+    const lapsEl = document.getElementById('laps');
+    const joyStick = document.getElementById('joy-stick');
+
+    let isGameOver = false;
+    let laps = 0;
+    
+    // FISICA AUTO (Regolata per essere MOLTO più lenta e facile da guidare)
+    let x = 0, y = 0;
+    let angle = 0;
+    let velocityX = 0, velocityY = 0;
+    let driftFactor = 0.98; // Quasi nessuno scivolamento laterale per massimo controllo
+    let drag = 0.95;        // L'auto si ferma quasi subito se non acceleri
+    
+    // CAMERA
+    let camX = 0, camY = 0;
+
+    let keys = {};
+    let activeTouch = null;
+    let trackPoints = [];
+    let trackMaskCanvas = document.createElement('canvas');
+    let trackMaskCtx = trackMaskCanvas.getContext('2d');
+
+    const trackWidth = 260; // Ancora più larga per evitare urti
+
+    // Sensibilità Joystick
+    let joyInput = { x: 0, y: 0 };
+    const DEADZONE = 0.15;
+
+    function generateNewTrack() {
+        const scale = 1800; 
+        const numNodes = 18; 
+        const nodes = [];
+       
+        for(let i = 0; i < numNodes; i++) {
+            const nodeAngle = (i / numNodes) * Math.PI * 2;
+            const dist = 0.6 + Math.random() * 0.7;
+            nodes.push({
+                x: Math.cos(nodeAngle) * dist,
+                y: Math.sin(nodeAngle) * dist
+            });
+        }
+
+        trackPoints = [];
+       
+        for(let i = 0; i < nodes.length; i++) {
+            const p0 = nodes[(i + nodes.length - 1) % nodes.length];
+            const p1 = nodes[i];
+            const p2 = nodes[(i + 1) % nodes.length];
+            const p3 = nodes[(i + 2) % nodes.length];
+
+            const segments = 60; 
+            for(let t = 0; t < 1; t += 1/segments) {
+                const tx = 0.5 * ((2 * p1.x) + (-p0.x + p2.x) * t +
+                          (2*p0.x - 5*p1.x + 4*p2.x - p3.x) * t**2 +
+                          (-p0.x + 3*p1.x - 3*p2.x + p3.x) * t**3);
+                const ty = 0.5 * ((2 * p1.y) + (-p0.y + p2.y) * t +
+                          (2*p0.y - 5*p1.y + 4*p2.y - p3.y) * t**2 +
+                          (-p0.y + 3*p1.y - 3*p2.y + p3.y) * t**3);
+               
+                trackPoints.push({ x: tx * scale, y: ty * scale });
+            }
+        }
+       
+        const offset = 2500;
+        trackPoints.forEach(p => { p.x += offset; p.y += offset; });
+
+        x = trackPoints[0].x;
+        y = trackPoints[0].y;
+        velocityX = 0;
+        velocityY = 0;
+        angle = Math.atan2(trackPoints[1].y - trackPoints[0].y, trackPoints[1].x - trackPoints[0].x);
+        
+        document.querySelectorAll('.trail').forEach(t => t.remove());
+        
+        drawTrack();
+    }
+
+    function drawTrack() {
+        const size = 5000;
+        canvas.width = size;
+        canvas.height = size;
+        trackMaskCanvas.width = size;
+        trackMaskCtx.canvas.width = size;
+        trackMaskCtx.canvas.height = size;
+
+        ctx.clearRect(0, 0, size, size);
+        
+        // Pista Principale
+        ctx.strokeStyle = '#1a1a2e';
+        ctx.lineWidth = trackWidth;
+        ctx.lineCap = 'round';
+        ctx.lineJoin = 'round';
+        ctx.beginPath();
+        ctx.moveTo(trackPoints[0].x, trackPoints[0].y);
+        trackPoints.forEach(p => ctx.lineTo(p.x, p.y));
+        ctx.closePath();
+        ctx.stroke();
+
+        // Bordi Neon
+        ctx.strokeStyle = 'var(--neon-blue)';
+        ctx.lineWidth = 4;
+        ctx.stroke();
+
+        // Traguardo
+        ctx.strokeStyle = 'var(--neon-pink)';
+        ctx.lineWidth = 12;
+        ctx.beginPath();
+        const pStart = trackPoints[0];
+        const pNext = trackPoints[5];
+        const angStart = Math.atan2(pNext.y - pStart.y, pNext.x - pStart.x) + Math.PI/2;
+        const halfWidth = trackWidth / 2;
+        ctx.moveTo(pStart.x - Math.cos(angStart) * halfWidth, pStart.y - Math.sin(angStart) * halfWidth);
+        ctx.lineTo(pStart.x + Math.cos(angStart) * halfWidth, pStart.y + Math.sin(angStart) * halfWidth);
+        ctx.stroke();
+
+        // Maschera collisioni
+        trackMaskCtx.clearRect(0, 0, size, size);
+        trackMaskCtx.lineWidth = trackWidth;
+        trackMaskCtx.lineCap = 'round';
+        trackMaskCtx.lineJoin = 'round';
+        trackMaskCtx.beginPath();
+        trackMaskCtx.moveTo(trackPoints[0].x, trackPoints[0].y);
+        trackPoints.forEach(p => trackMaskCtx.lineTo(p.x, p.y));
+        trackMaskCtx.closePath();
+        trackMaskCtx.stroke();
+        
+        trackMask = trackMaskCtx.getImageData(0, 0, size, size);
+    }
+
+    function isOnTrack(px, py) {
+        if (!trackMask) return true;
+        const distToStart = Math.hypot(px - trackPoints[0].x, py - trackPoints[0].y);
+        if (distToStart < 150) return true;
+
+        const ix = Math.floor(px);
+        const iy = Math.floor(py);
+        if (ix < 0 || ix >= 5000 || iy < 0 || iy >= 5000) return false;
+        const alpha = trackMask.data[(iy * 5000 + ix) * 4 + 3];
+        return alpha > 0;
+    }
+
+    window.addEventListener('keydown', (e) => keys[e.code] = true);
+    window.addEventListener('keyup', (e) => keys[e.code] = false);
+
+    container.addEventListener('touchstart', (e) => {
+        const rect = document.getElementById('joy-container').getBoundingClientRect();
+        activeTouch = { startX: rect.left + 70, startY: rect.top + 70 };
+    }, { passive: false });
+
+    window.addEventListener('touchmove', (e) => {
+        if (!activeTouch) return;
+        e.preventDefault();
+        const t = e.touches[0];
+        const dx = t.clientX - activeTouch.startX;
+        const dy = t.clientY - activeTouch.startY;
+        const maxDist = 50;
+        const dist = Math.sqrt(dx*dx + dy*dy);
+        const limitedDist = Math.min(maxDist, dist);
+        const angleJoy = Math.atan2(dy, dx);
+        
+        joyStick.style.transform = `translate(${Math.cos(angleJoy)*limitedDist}px, ${Math.sin(angleJoy)*limitedDist}px)`;
+
+        let normX = dx / maxDist;
+        let normY = dy / maxDist;
+        
+        joyInput.x = Math.abs(normX) > DEADZONE ? normX : 0;
+        joyInput.y = Math.abs(normY) > DEADZONE ? normY : 0;
+    }, { passive: false });
+
+    window.addEventListener('touchend', () => {
+        activeTouch = null;
+        joyStick.style.transform = `translate(0,0)`;
+        joyInput = { x: 0, y: 0 };
+        keys = {};
+    });
+
+    let lastCheckpointPass = 0;
+
+    function loop() {
+        if (isGameOver) return;
+
+        // Sterzata molto lenta e controllata (0.03 invece di 0.04)
+        let turnSpeed = 0.03;
+        let steer = 0;
+        
+        if (keys['KeyA'] || keys['ArrowLeft']) steer = -1;
+        if (keys['KeyD'] || keys['ArrowRight']) steer = 1;
+        if (activeTouch) steer = joyInput.x;
+
+        angle += steer * turnSpeed;
+
+        // Potenza MOLTO ridotta (0.15 invece di 0.3)
+        let power = 0;
+        if (keys['KeyW'] || keys['ArrowUp']) power = 0.15;
+        if (keys['KeyS'] || keys['ArrowDown']) power = -0.1;
+        
+        if (activeTouch) power = -joyInput.y * 0.15;
+
+        velocityX += Math.cos(angle) * power;
+        velocityY += Math.sin(angle) * power;
+
+        let speedLocalX = velocityX * Math.cos(angle) + velocityY * Math.sin(angle);
+        let speedLocalY = -velocityX * Math.sin(angle) + velocityY * Math.cos(angle);
+
+        speedLocalX *= drag;
+        speedLocalY *= driftFactor; 
+
+        velocityX = speedLocalX * Math.cos(angle) - speedLocalY * Math.sin(angle);
+        velocityY = speedLocalX * Math.sin(angle) + speedLocalY * Math.cos(angle);
+
+        let nextX = x + velocityX;
+        let nextY = y + velocityY;
+
+        if (isOnTrack(nextX, nextY)) {
+            x = nextX;
+            y = nextY;
+        } else {
+            // Rallentamento immediato all'urto
+            velocityX = 0;
+            velocityY = 0;
+        }
+
+        camX += (x - window.innerWidth/2 - camX) * 0.1;
+        camY += (y - window.innerHeight/2 - camY) * 0.1;
+        world.style.transform = `translate(${-camX}px, ${-camY}px)`;
+
+        player.style.left = x + 'px';
+        player.style.top = y + 'px';
+        player.style.transform = `translate(-50%, -50%) rotate(${angle * 180 / Math.PI + 90}deg)`;
+
+        speedDisplay.innerText = Math.abs(Math.round(speedLocalX * 20));
+
+        const distStart = Math.hypot(x - trackPoints[0].x, y - trackPoints[0].y);
+        if (distStart < 150 && Date.now() - lastCheckpointPass > 5000) {
+            laps++;
+            lapsEl.innerText = laps;
+            lastCheckpointPass = Date.now();
+        }
+
+        // Effetto fumo ridotto perché l'auto scivola meno
+        if (Math.abs(speedLocalY) > 0.8) createSmoke();
+
+        requestAnimationFrame(loop);
+    }
+
+    function createSmoke() {
+        const s = document.createElement('div');
+        s.className = 'trail';
+        s.style.left = x + 'px'; s.style.top = y + 'px';
+        world.appendChild(s);
+        setTimeout(() => {
+            s.style.opacity = '0';
+            s.style.transform = 'scale(2)';
+            setTimeout(() => s.remove(), 300);
+        }, 150);
+    }
+
+    function resetGame() {
+        isGameOver = false;
+        laps = 0; lapsEl.innerText = 0;
+        document.getElementById('game-over').style.display = 'none';
+        generateNewTrack();
+    }
+
+    generateNewTrack();
+    loop();
+</script>
+
+</body>
+</html>
